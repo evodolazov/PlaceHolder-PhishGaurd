@@ -6,6 +6,7 @@ leave the heuristic score unchanged.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
@@ -45,10 +46,29 @@ def _api_key() -> str:
 
 def lookup_url(url: str) -> list[dict[str, Any]]:
     """Ask Google whether a URL is on a known-bad list. Returns [] if skipped or clean."""
-    api_key = _api_key()
-    if not _enabled() or not api_key or not url:
+    if not url:
         return []
 
+    matches, _ = lookup_url_with_status(url)
+    return matches
+
+
+def lookup_url_with_status(url: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Return matches and a non-secret external-check status."""
+    if not _enabled():
+        return [], {
+            "status": "disabled",
+            "match_found": None,
+            "message": "Google Safe Browsing is disabled.",
+        }
+    if not _api_key():
+        return [], {
+            "status": "unavailable",
+            "match_found": None,
+            "message": "Google Safe Browsing is enabled but has no API key.",
+        }
+
+    api_key = _api_key()
     body = {
         "client": {"clientId": "phishguard", "clientVersion": "0.1.0"},
         "threatInfo": {
@@ -67,14 +87,66 @@ def lookup_url(url: str) -> list[dict[str, Any]]:
     )
     try:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            payload = json.loads(response.read().decode("utf-8") or "{}")
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError):
-        return []
+            payload = json.loads(response.read().decode("utf-8"))
+    except (
+        http.client.IncompleteRead,
+        urllib.error.URLError,
+        TimeoutError,
+        json.JSONDecodeError,
+        OSError,
+        ValueError,
+    ):
+        return [], {
+            "status": "unavailable",
+            "match_found": None,
+            "message": "Google Safe Browsing lookup is currently unavailable.",
+        }
 
-    matches = payload.get("matches") or []
-    if not isinstance(matches, list):
-        return []
-    return [match for match in matches if isinstance(match, dict)]
+    if not isinstance(payload, dict):
+        return [], {
+            "status": "unavailable",
+            "match_found": None,
+            "message": "Google Safe Browsing returned an invalid response.",
+        }
+    matches = payload.get("matches", [])
+    if not isinstance(matches, list) or any(not isinstance(match, dict) for match in matches):
+        return [], {
+            "status": "unavailable",
+            "match_found": None,
+            "message": "Google Safe Browsing returned an invalid response.",
+        }
+    match_found = bool(matches)
+    message = (
+        "Google Safe Browsing found a match."
+        if match_found
+        else "Google Safe Browsing found no matches."
+    )
+    return matches, {
+        "status": "enabled",
+        "match_found": match_found,
+        "message": message,
+    }
+
+
+def get_status() -> dict[str, Any]:
+    """Return a non-secret status describing external lookup availability."""
+    if not _enabled():
+        return {
+            "status": "disabled",
+            "match_found": None,
+            "message": "Google Safe Browsing is disabled.",
+        }
+    if not _api_key():
+        return {
+            "status": "unavailable",
+            "match_found": None,
+            "message": "Google Safe Browsing is enabled but has no API key.",
+        }
+    return {
+        "status": "enabled",
+        "match_found": None,
+        "message": "Google Safe Browsing is enabled; no lookup status is available.",
+    }
 
 
 def _evidence_for_match(url: str, match: dict[str, Any]) -> dict[str, Any]:
@@ -95,9 +167,17 @@ def _evidence_for_match(url: str, match: dict[str, Any]) -> dict[str, Any]:
 
 def apply_safe_browsing(url: str, assessment: RiskAssessment) -> RiskAssessment:
     """Bump the heuristic score when Safe Browsing reports a match."""
-    matches = lookup_url(url)
+    matches, threat_status = lookup_url_with_status(url)
     if not matches:
-        return assessment
+        return RiskAssessment(
+            classification=assessment.classification,
+            risk_score=assessment.risk_score,
+            confidence=None,
+            evidence=assessment.evidence,
+            ml_probability=assessment.ml_probability,
+            heuristic_strength=assessment.heuristic_strength,
+            threat_intelligence=threat_status,
+        )
 
     evidence = list(assessment.evidence)
     seen_types: set[str] = set()
@@ -112,6 +192,7 @@ def apply_safe_browsing(url: str, assessment: RiskAssessment) -> RiskAssessment:
     return RiskAssessment(
         classification=_classify(score),
         risk_score=score,
-        confidence=max(0.05, min(0.99, score / 100.0)),
+        confidence=None,
         evidence=evidence,
+        threat_intelligence=threat_status,
     )
