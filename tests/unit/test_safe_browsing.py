@@ -27,6 +27,28 @@ def test_lookup_skips_when_disabled(monkeypatch) -> None:
     assert lookup_url("https://example.com") == []
 
 
+def test_lookup_returns_no_matches_when_response_read_is_incomplete(monkeypatch) -> None:
+    monkeypatch.setenv("GOOGLE_SAFE_BROWSING_API_KEY", "test-key")
+    monkeypatch.setenv("SAFE_BROWSING_ENABLED", "true")
+
+    class IncompleteResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            raise http.client.IncompleteRead(b"partial response")
+
+    monkeypatch.setattr(
+        "src.engines.threat_intel.safe_browsing.urllib.request.urlopen",
+        lambda *_args, **_kwargs: IncompleteResponse(),
+    )
+
+    assert lookup_url("https://example.com") == []
+
+
 def test_lookup_reports_unavailable_when_service_errors(monkeypatch) -> None:
     monkeypatch.setenv("GOOGLE_SAFE_BROWSING_API_KEY", "test-key")
     monkeypatch.setenv("SAFE_BROWSING_ENABLED", "true")

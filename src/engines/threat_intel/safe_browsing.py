@@ -46,36 +46,11 @@ def _api_key() -> str:
 
 def lookup_url(url: str) -> list[dict[str, Any]]:
     """Ask Google whether a URL is on a known-bad list. Returns [] if skipped or clean."""
-    api_key = _api_key()
-    if not _enabled() or not api_key or not url:
+    if not url:
         return []
 
-    body = {
-        "client": {"clientId": "phishguard", "clientVersion": "0.1.0"},
-        "threatInfo": {
-            "threatTypes": list(THREAT_TYPES),
-            "platformTypes": ["ANY_PLATFORM"],
-            "threatEntryTypes": ["URL"],
-            "threatEntries": [{"url": url}],
-        },
-    }
-    query = urllib.parse.urlencode({"key": api_key})
-    request = urllib.request.Request(
-        f"{LOOKUP_ENDPOINT}?{query}",
-        data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError, ValueError):
-        return []
-
-    matches = payload.get("matches") or []
-    if not isinstance(matches, list):
-        return []
-    return [match for match in matches if isinstance(match, dict)]
+    matches, _ = lookup_url_with_status(url)
+    return matches
 
 
 def lookup_url_with_status(url: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
